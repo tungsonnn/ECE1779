@@ -43,19 +43,19 @@ This risk is real: in 2023, Samsung restricted employee use of generative AI aft
 ### Architecture
 
 ```text
- Client app / Streamlit UI  (X-API-Key)
-            │  HTTPS
-            ▼
- DigitalOcean Load Balancer  (TLS terminated, managed certificate)
-            │
- ┌──────────┼──────────────── DOKS cluster ─────────────────────────┐
- │          ▼                                                       │
- │   Proxy ×2 (Deployment, stateless) ──► Presidio Analyzer         │
- │          │                             (Deployment, internal)    │
- │          ▼                                                       │
- │   PostgreSQL ×1 (StatefulSet) ──► PVC ──► DigitalOcean Volume    │
- └──────────┼───────────────────────────────────────────────────────┘
-            ▼  sanitized text only
+ Client app (X-API-Key)            Browser
+   │ https://api.promptveil.online     │ https://app.promptveil.online
+   ▼                                   ▼
+ DO Load Balancer (TLS)              DO Load Balancer (TLS)
+   │                                   │
+ ┌─┼─────────────────── DOKS cluster ──┼─────────────────────────────┐
+ │ ▼                                   ▼                             │
+ │ Proxy ×2 (Deployment) ◄─────────── Streamlit UI ×1 (Deployment)   │
+ │   │  stateless ──────────────────► Presidio Analyzer (internal)   │
+ │   ▼                                                               │
+ │ PostgreSQL ×1 (StatefulSet) ──► PVC ──► DigitalOcean Volume       │
+ └─┼─────────────────────────────────────────────────────────────────┘
+   ▼  sanitized text only
  Hosted LLM (gpt-oss-120b)
 ```
 
@@ -209,16 +209,25 @@ The proxy image tag is `:latest`, which CD keeps pointing at the newest build of
 ```bash
 kubectl exec deploy/proxy -- python -m app.services.keygen create --tenant 1
 kubectl exec deploy/proxy -- python -m app.services.keygen create --tenant 2
+
+curl -X POST https://api.promptveil.online/v1/chat \
+  -H "X-API-Key: <your key>" -H "Content-Type: application/json" \
+  -d '{"prompt":"Email Jane at jane@example.com"}'
 ```
+
+A valid key returns 200 with the reply; a missing or wrong key returns 401. The load balancers only listen on HTTPS (443) with a certificate for `*.promptveil.online`. To test one before DNS points at it, use `curl -k https://<EXTERNAL-IP>/health/deep` (`kubectl get svc` shows the IPs).
+
+**4. The UI.** `k8s/base/ui.yaml` (applied in step 2) runs Streamlit with its own HTTPS load balancer at `https://app.promptveil.online`. It calls the proxy inside the cluster (`http://proxy:443`), so UI traffic does not leave and re-enter through Cloudflare. It runs one replica, because Streamlit keeps each browser session in memory on one pod.
 
 Troubleshooting:
 - Without `postgres-init`, `postgres-0` stays in `ContainerCreating`.
 - The init SQL runs only on an empty volume. After a schema change: `kubectl delete pvc data-postgres-0` (this deletes the data).
-- On minikube the HTTPS annotations in `k8s/base/app-service.yaml` are ignored; reach the proxy with `minikube service proxy --url`.
+- On minikube the HTTPS annotations are ignored; reach the services with `minikube service proxy --url` and `minikube service ui --url`.
+- A load balancer's type cannot be changed after creation. If one comes up as `REGIONAL_NETWORK` (Cloudflare shows 525), `kubectl delete svc <name>` and apply again. This gives a new IP, so update the Cloudflare A record.
 
 ### Continuous Deployment
 
-Every merge to `main` runs `.github/workflows/ci.yml`: tests, then build and push `registry.digitalocean.com/promptveil-registry/app:<commit ID>` (and `:latest`), then apply the app manifests and roll the `proxy` deployment to that commit's image. It needs the repository secret `DIGITALOCEAN_ACCESS_TOKEN` (DigitalOcean API token, read and write).
+Every merge to `main` runs `.github/workflows/ci.yml`: tests, then build and push `registry.digitalocean.com/promptveil-registry/app:<commit ID>` (and `:latest`), then apply the app manifests and roll the `proxy` deployment to that commit's image. The UI follows the same path as `app:ui-<commit ID>` (and `:ui-latest`; the free registry tier allows one repository) and is rolled out to the `ui` deployment. It needs the repository secret `DIGITALOCEAN_ACCESS_TOKEN` (DigitalOcean API token, read and write).
 
 ```bash
 kubectl rollout history deployment/proxy   # what is running
