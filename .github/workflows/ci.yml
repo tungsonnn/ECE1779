@@ -4,6 +4,15 @@ on:
   push:
     branches: [main]
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.17.6
+      - run: ruff check app tests scripts ui
   unit-tests:
     runs-on: ubuntu-latest
     steps:
@@ -44,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker run --rm -v "$PWD/k8s:/k8s" ghcr.io/yannh/kubeconform:v0.6.7 -strict -summary /k8s/base
   deploy:
-    needs: [unit-tests, db-integration-tests, k8s-manifests]
+    needs: [lint, unit-tests, db-integration-tests, k8s-manifests]
     # Only a push to main (i.e. a merged PR), never a PR run.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # Two quick merges: finish one rollout before starting the next.
