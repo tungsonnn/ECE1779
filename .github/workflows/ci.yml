@@ -95,3 +95,12 @@ jobs:
           sed "s|promptveil-registry/app:ui-latest|promptveil-registry/app:ui-${GITHUB_SHA::7}|" \
             k8s/base/ui.yaml | kubectl apply -f -
           kubectl rollout status deployment/ui --timeout=180s
+      - name: Smoke check the live site
+        run: |
+          # Retries cover the load balancer picking up the new pods.
+          for i in 1 2 3 4 5 6; do
+            curl -fsS --max-time 10 https://api.promptveil.online/health/deep && exit 0
+            sleep 10
+          done
+          echo "api.promptveil.online/health/deep did not return 200" >&2
+          exit 1
