@@ -10,10 +10,11 @@ does not wrap these two calls in try/except.
 """
 
 import hashlib
+import hmac
 import logging
 from typing import Any
 
-from fastapi import HTTPException, status
+from fastapi import Header, HTTPException, status
 
 from app.config import settings
 from app.schemas import Tenant
@@ -214,3 +215,18 @@ def check_rate_limit(tenant: Tenant) -> None:
         )
 
     return None
+
+
+def require_admin_key(
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+) -> None:
+    """Checks if an admin API key is configured and matches the presented key."""
+    # Check if admin_key is configured
+    if not settings.admin_key:
+        logger.error("admin endpoint unavailable: ADMIN_KEY is not configured")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Admin service unavailable",
+        )
+    if not x_admin_key or not hmac.compare_digest(x_admin_key, settings.admin_key):
+        raise _unauthorized("Invalid admin key")

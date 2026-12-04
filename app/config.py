@@ -31,6 +31,9 @@ class Settings:
         # DO Model Access Key
         self.llm_api_key: str = os.environ.get("LLM_API_KEY", "")
 
+        # Admin API key for tenant key management
+        self.admin_key: str = os.environ.get("ADMIN_KEY", "")
+
         # Model ID sent in each request, is configurable.
         self.llm_model: str = os.environ.get("LLM_MODEL", "openai-gpt-oss-120b")
 

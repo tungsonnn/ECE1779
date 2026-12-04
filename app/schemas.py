@@ -15,6 +15,7 @@ Daniel's UI, Son's queries, and Hira's tests all expect.
 """
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from pydantic import BaseModel
 
@@ -39,6 +40,18 @@ class ChatResponse(BaseModel):
     pii_entities_found: int
     latency_ms: int
 
+class CreatedApiKeyResponse(BaseModel):
+    """Body returned by POST /admin/tenants/{tenant_id}/keys"""
+
+    id: int
+    tenant_id: int
+    api_key: str    # Plaintext, to be returned once
+    created_at: datetime
+
+class ApiKeyMetadataResponse(BaseModel):
+    id: int
+    tenant_id: int
+    created_at: datetime
 
 class HealthResponse(BaseModel):
     """Body returned by GET /health and GET /health/deep.
@@ -89,3 +102,4 @@ class PipelineContext:
         # pii_counts is per entity type ({"EMAIL_ADDRESS": 2}) rather than a
         # bare integer because Son's audit table and Hira's accuracy measurement both need the breakdown. This is just the rollup.
         return sum(self.pii_counts.values())
+
