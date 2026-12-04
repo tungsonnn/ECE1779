@@ -95,12 +95,17 @@ jobs:
           sed "s|promptveil-registry/app:ui-latest|promptveil-registry/app:ui-${GITHUB_SHA::7}|" \
             k8s/base/ui.yaml | kubectl apply -f -
           kubectl rollout status deployment/ui --timeout=180s
-      - name: Smoke check the live site
+      - name: Smoke check the new deployment
         run: |
-          # Retries cover the load balancer picking up the new pods.
+          # Goes straight to our load balancer, not through Cloudflare: Cloudflare's bot
+          # protection answers GitHub's runners (cloud data-center IPs) with 403.
+          # -k because the load balancer holds a Cloudflare Origin CA certificate, which only
+          # Cloudflare trusts. This step checks that the new pods answer, not the certificate.
+          LB_IP=$(kubectl get svc proxy -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
           for i in 1 2 3 4 5 6; do
-            curl -fsS --max-time 10 https://api.promptveil.online/health/deep && exit 0
+            curl -fsSk --max-time 10 --resolve "api.promptveil.online:443:$LB_IP" \
+              https://api.promptveil.online/health/deep && exit 0
             sleep 10
           done
-          echo "api.promptveil.online/health/deep did not return 200" >&2
+          echo "/health/deep on the load balancer ($LB_IP) did not return 200" >&2
           exit 1
