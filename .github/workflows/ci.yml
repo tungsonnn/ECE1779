@@ -4,7 +4,16 @@ on:
   push:
     branches: [main]
 jobs:
-  test:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.17.6
+      - run: ruff check app tests scripts ui
+  unit-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -12,9 +21,39 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
-      - run: pytest
+      - run: pytest -m "not integration"
+  db-integration-tests:
+    # Real PostgreSQL: schema, metrics views, audit writes, API keys, rate limit.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: proxy
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: proxy_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U proxy -d proxy_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://proxy:ci@localhost:5432/proxy_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -m integration
+  k8s-manifests:
+    # Schema-check every manifest, so a broken YAML fails the PR instead of the deploy.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD/k8s:/k8s" ghcr.io/yannh/kubeconform:v0.6.7 -strict -summary /k8s/base
   deploy:
-    needs: test
+    needs: [lint, unit-tests, db-integration-tests, k8s-manifests]
     # Only a push to main (i.e. a merged PR), never a PR run.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # Two quick merges: finish one rollout before starting the next.
@@ -56,3 +95,12 @@ jobs:
           sed "s|promptveil-registry/app:ui-latest|promptveil-registry/app:ui-${GITHUB_SHA::7}|" \
             k8s/base/ui.yaml | kubectl apply -f -
           kubectl rollout status deployment/ui --timeout=180s
+      - name: Smoke check the live site
+        run: |
+          # Retries cover the load balancer picking up the new pods.
+          for i in 1 2 3 4 5 6; do
+            curl -fsS --max-time 10 https://api.promptveil.online/health/deep && exit 0
+            sleep 10
+          done
+          echo "api.promptveil.online/health/deep did not return 200" >&2
+          exit 1
