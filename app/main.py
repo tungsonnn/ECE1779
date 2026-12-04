@@ -7,11 +7,18 @@ Deliberately thin: it translates HTTP into a pipeline call and back.
 
 import logging
 
-from fastapi import FastAPI, Header, Response, status
+from fastapi import APIRouter, Depends, FastAPI, Header, Response, status
 
 from app import pipeline
 from app.config import settings
-from app.schemas import ChatRequest, ChatResponse, HealthResponse
+from app.schemas import (
+    ApiKeyMetadataResponse,
+    ChatRequest,
+    ChatResponse,
+    CreatedApiKeyResponse,
+    HealthResponse,
+)
+from app.services import auth, keygen
 from app.services import health as health_checks  # aliased: main.py also defines a health() route
 
 # Configure logging - stdout is the log destination under Docker and Kubernetes - never write to files.
@@ -73,3 +80,75 @@ def health_deep(response: Response) -> HealthResponse:
         return HealthResponse(status="degraded", checks=checks)
 
     return HealthResponse(status="ok", checks=checks)
+
+admin_router = APIRouter(
+    prefix="/admin",
+    dependencies=[Depends(auth.require_admin_key)],
+    tags=["admin"],
+)
+
+
+@admin_router.post(
+    "/tenants/{tenant_id}/keys",
+    response_model=CreatedApiKeyResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_tenant_key(tenant_id: int, response: Response) -> CreatedApiKeyResponse:
+    """Issue a new API key for a tenant; plaintext key is returned once."""
+    created = keygen.create_tenant_key(tenant_id)
+    response.headers["Cache-Control"] = "no-store"
+    return CreatedApiKeyResponse(
+        id=created.id,
+        tenant_id=created.tenant_id,
+        api_key=created.api_key,
+        created_at=created.created_at,
+    )
+
+
+@admin_router.get(
+    "/tenants/{tenant_id}/keys",
+    response_model=list[ApiKeyMetadataResponse],
+)
+def list_tenant_keys(tenant_id: int) -> list[ApiKeyMetadataResponse]:
+    """List metadata (never hashes or plaintext) for a tenant's active API keys."""
+    return [
+        ApiKeyMetadataResponse(
+            id=k.id,
+            tenant_id=k.tenant_id,
+            created_at=k.created_at,
+        )
+        for k in keygen.list_tenant_keys(tenant_id)
+    ]
+
+
+@admin_router.delete(
+    "/tenants/{tenant_id}/keys/{key_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def revoke_tenant_key(tenant_id: int, key_id: int) -> Response:
+    """Revoke a single API key belonging to a tenant."""
+    keygen.revoke_key(tenant_id, key_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@admin_router.post(
+    "/tenants/{tenant_id}/keys/{key_id}/rotate",
+    response_model=CreatedApiKeyResponse,
+)
+def rotate_tenant_key(
+    tenant_id: int,
+    key_id: int,
+    response: Response,
+) -> CreatedApiKeyResponse:
+    """Atomically revoke an existing key and issue a replacement; plaintext returned once."""
+    rotated = keygen.rotate_tenant_key(tenant_id, key_id)
+    response.headers["Cache-Control"] = "no-store"
+    return CreatedApiKeyResponse(
+        id=rotated.id,
+        tenant_id=rotated.tenant_id,
+        api_key=rotated.api_key,
+        created_at=rotated.created_at,
+    )
+
+
+app.include_router(admin_router)

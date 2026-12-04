@@ -41,6 +41,13 @@ spec:
                   name: llm-secret
                   key: LLM_API_KEY
                   optional: true   # pods still start without it; LLM calls then fail with 502
+            - name: ADMIN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: admin-secret
+                  key: ADMIN_KEY
+                  optional: true
+
           # LLM_URL, LLM_MODEL, PRESIDIO_URL, ... (k8s/base/app-configmap.yaml)
           envFrom:
             - configMapRef:
