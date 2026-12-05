@@ -112,7 +112,7 @@ Schema: `docs/database/schema.sql`. Metrics views: `docs/database/metrics.sql`. 
 The application featured a Streamlit UI that allowed users to send in prompts to be sanitized via the implemented five-stage pipeline and have the LLM response returned. It also featured an Admin & Audit tab to display relevant session metadata and a Health & Security tab to display frontend and Cloudflare security posture information. 
 The entire application was hosted on Cloudflare for DNS record management and advanced security features. Two A records were added, app.promptveil.online for the Streamlit application and api.promptveil.online for the health checks and admin key management routes.
 
-### Advanced feature 1: Security
+### Advanced Feature 1: Security
 The application included a number of security enhancements to protect secrets, end users, and our live web application hosted on the *.promptveil.online domain. Tenant API keys were managed by admin endpoints that allowed for the creation, revocation, and rotation of keys using the following endpoints: 
 
 | Method | Path | Status | Description |
@@ -320,7 +320,7 @@ kubectl rollout undo deployment/proxy      # back to the previous commit
 
 ## AI Assistance & Verification (Summary)
 
-We used AI to help configure our HTTPS enforcement to the DO load balancer with our certificates from Cloudflare. While the AI interaction was able to provide most of the details in helping with the configuration, it failed to mention that we needed to set `service.beta.kubernetes.io/do-loadbalancer-type: "REGIONAL"`, as the created load balancer was of `REGIONAL_NETWORK` type, and could only serves raw transport layer traffic and cannot terminate TLS. This oversight resulted in Cloudflare returning a **525** error as it could not complete the TLS handshake when we tried to set our `api.promptveil.online` A record on Cloudflare for the `/health` and `/health/deep` endpoints, as well as for testing our rate limiting to `/v1/chat` against curl requests. After creating a new load balancer and setting the correct annotation for `do-loadbalancer-type` to `REGIONAL`, the A record was updated with the new IP address and the TLS handshake was able to be completed. We were then able to successfully implement the endpoints and test the rate limiting against curl requests.
+We used AI to help configure our HTTPS enforcement to the DO load balancer with our certificates from Cloudflare. While the AI interaction was able to provide most of the details in helping with the configuration, it failed to mention that we needed to set `service.beta.kubernetes.io/do-loadbalancer-type: "REGIONAL"`, as the created load balancer was of `REGIONAL_NETWORK` type, and could only serves raw transport layer traffic and cannot terminate TLS. This oversight resulted in Cloudflare returning a **525** error as it could not complete the TLS handshake when we tried to set our `api.promptveil.online` A record on Cloudflare for the `/health` and `/health/deep` endpoints, as well as for testing our rate limiting to `/v1/chat` against curl requests. After creating a new load balancer and setting the correct annotation for `do-loadbalancer-type` to `REGIONAL`, the A record was updated with the new IP address and the TLS handshake was able to be completed. We were then able to successfully implement the endpoints and test the rate limiting against curl requests. 
 
 ## Individual Contributions
 
