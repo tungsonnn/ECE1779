@@ -99,12 +99,31 @@ Schema: `docs/database/schema.sql`. Metrics views: `docs/database/metrics.sql`. 
 > **TODO** For each feature: what it does, and which course requirement or objective it meets.
 > - Multi-tenant access with per-tenant API keys
 > - PII detection and numbered placeholders; the custom API-key detector; restored replies
-> - Audit log without content, and the metrics views
 > - Measured accuracy on generated fake data (`scripts/measure_pii_accuracy.py`, with the numbers)
 > - Streamlit playground and admin pages
 > - **Advanced feature 1: Security.** Hashed API keys, key CLI (`app/services/keygen.py`), per-tenant rate limit, Kubernetes Secrets, HTTPS at the load balancer.
 > - **Advanced feature 2: Integration with an external service.** Hosted LLM, system prompt, timeouts, 502 on provider failure, echo mode for tests.
-> - **Advanced feature 3: CI/CD.** See the Continuous Deployment section below.
+
+### Audit Log and Metrics
+
+Every request that reaches the LLM step leaves exactly one row in `audit_log`, written in two phases. A `pending` row is inserted after scrubbing and before the LLM call; if that insert fails, the proxy refuses the request with 503, so no text leaves the cluster without a record. After the call, the same row (matched by `request_id`) is completed with the status, latency, per-type PII counts and an error code (`llm_error` for a provider failure, `internal_error` otherwise). A crash between the two writes leaves the row `pending`, which the metrics report separately instead of hiding.
+
+The table has no column for the prompt, the reply or the placeholder map, so the audit trail cannot become the store of sensitive data the project exists to avoid. An integration test checks the real table's columns to keep this true.
+
+Four SQL views (`docs/database/metrics.sql`) turn the log into per-tenant numbers: requests and pending requests, error rate over finished requests, average and p95 latency, and PII caught by entity type. The same table also backs the per-tenant rate limit, so limits hold across both proxy replicas. This meets the monitoring requirement together with the DigitalOcean alerts and the uptime check on `/health/deep` described above.
+
+### Advanced Feature 3: CI/CD
+
+`.github/workflows/ci.yml` runs four required checks on every pull request:
+
+| Job | What it checks |
+| :-- | :-- |
+| `lint` | `ruff`, limited to real bugs (undefined names, unused imports, syntax errors) |
+| `unit-tests` | the pipeline, PII and LLM client with every dependency faked: fail-closed paths (503), provider failure (502), wrong key (401), audit rows never containing the prompt |
+| `db-integration-tests` | a real PostgreSQL service container: the schema and views apply, the two-phase audit writes, the metrics numbers, API-key hashing, the rate limit and the health check |
+| `k8s-manifests` | every file in `k8s/base/` against the Kubernetes schemas (kubeconform) |
+
+A merge to `main` runs the same checks, then deploys. Images for the proxy and the UI are built and pushed to DigitalOcean Container Registry, tagged with the commit ID, so every running pod maps to an exact commit. The job applies the manifests with that tag, waits for both rollouts, and finally calls `/health/deep` on the load balancer; the deploy only turns green if the new pods answer with all dependencies `ok`. The smoke check bypasses Cloudflare, whose bot protection blocks GitHub's data-center IPs. A bad release is reverted with `kubectl rollout undo deployment/proxy`.
 
 ## User Guide
 
@@ -190,6 +209,8 @@ unset PGPASS
 
 kubectl create secret generic llm-secret --from-literal=LLM_API_KEY="<DO model access key>"
 
+kubectl create secret generic admin-secret --from-literal=ADMIN_KEY="$(openssl rand -hex 32)"
+
 kubectl create configmap postgres-init \
   --from-file=01-schema.sql=docs/database/schema.sql \
   --from-file=02-metrics.sql=docs/database/metrics.sql \
@@ -246,11 +267,16 @@ kubectl rollout undo deployment/proxy      # back to the previous commit
 
 > **TODO (each person writes their own), ~100 words each:** main areas and pull requests. This must match the Git history.
 
+- **Tung Son Le (Monitoring + Ops):** designed database schema and four metrics views (#4) and implemented two-phase audit writes (#8, #23) and the `/health` and `/health/deep` split (#9). Built CI from the first workflow (#3) to continuous deployment on DOKS with commit-tagged images and the wiring of secrets into the proxy (#14), then added the PostgreSQL integration tests, manifest validation, linting and the post-deploy smoke check (#19, #21). Added the API-key command line for Kubernetes (#15) and fixed the TLS load balancer type (#16). Set up DigitalOcean alerts and the uptime check, wrote the project plan, and coordinated merges and the report structure (#2, #18).
+
 ## Lessons Learned and Concluding Remarks
 
 > **TODO** what worked (freezing interfaces and stubs first, small PRs, CD), what we would change, and final reflections.
 
 ### Current limitations
 
-> **TODO** single-turn only (no conversation memory), non-streaming replies, one PostgreSQL instance and one node, detection misses what Presidio misses, no audit retention policy.
+- **Single-turn only.** Placeholder map lives for one request, so a follow-up message cannot refer back to `<PERSON_1>`. Supporting conversations would mean storing the map, encrypted and with an expiry.
+- **One database instance on one node.** Data survives pod restarts and rescheduling on the DigitalOcean Volume, but there is no replica or automated backup, and a node failure means downtime until DigitalOcean replaces the node.
+- **Detection is only as good as Presidio and our patterns.** PII the analyzer misses is forwarded to the LLM.
+- **No audit retention policy.** Audit rows are kept indefinitely; a scheduled cleanup job would be the next step.
 
