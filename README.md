@@ -24,7 +24,14 @@ This risk is real: in 2023, Samsung restricted employee use of generative AI aft
 
 ## Objectives
 
-> **TODO, ~150 words:** what we set out to build and what success looks like: no detected PII leaves the cluster, replies stay useful, every LLM request leaves an audit row without content, and the system keeps working when a pod or the database restarts.
+We wanted a team to be able to use a hosted AI model without giving it anyone's personal data. We set four goals that we could actually check:
+
+1. **Personal data stays inside.** Names, emails, phone numbers, card numbers, IP addresses, locations and API keys are swapped for placeholders before the model is called.
+2. **The answer is still useful.** The real values are put back, so the user reads a normal reply.
+3. **Every request leaves a record, with no content in it.** One row per request, with counts and timings only.
+4. **It fails safely and recovers.** If we cannot check the text or cannot record the request, we refuse it. The data survives a restart.
+
+We met all four. On our test prompts, 99.4% of personal data was hidden (see Features).
 
 ## Technical Stack
 
@@ -75,7 +82,12 @@ Only the LLM is outside the cluster, and it only receives placeholders.
 
 The proxy **fails closed**: if PII detection or the database is down, it returns 503 instead of forwarding text it could not scan or record.
 
-> **TODO:** the key design choices and their tradeoffs: synchronous requests (a queue would store PII while waiting), anonymization in the proxy (Presidio's Anonymizer cannot make reversible numbered placeholders), one database instance (replication out of scope), two-phase audit (a crash still leaves a trace).
+**Why we built it this way**
+
+- **Requests are handled right away, with no queue.** A queue would have to hold the original prompts while they wait, and that is the very data we do not want to store. The downside is that a slow model keeps a worker busy, so every outside call has a time limit.
+- **Presidio finds the data, and our own code replaces it.** Presidio's own replacing tool gives every name the same label and does not remember which value was where. We need numbered placeholders and a way to put the values back.
+- **One database.** Running several copies was out of scope. The data sits on a persistent volume, and the proxy refuses requests while the database is down.
+- **The audit row is written in two steps.** Writing it before the model is called means that even a crash leaves a `pending` row behind. It costs one extra write per request.
 
 ### State and Persistence
 
@@ -98,11 +110,42 @@ Schema: `docs/database/schema.sql`. Metrics views: `docs/database/metrics.sql`. 
 
 > **TODO** For each feature: what it does, and which course requirement or objective it meets.
 > - Multi-tenant access with per-tenant API keys
-> - PII detection and numbered placeholders; the custom API-key detector; restored replies
-> - Measured accuracy on generated fake data (`scripts/measure_pii_accuracy.py`, with the numbers)
 > - Streamlit playground and admin pages
 > - **Advanced feature 1: Security.** Hashed API keys, key CLI (`app/services/keygen.py`), per-tenant rate limit, Kubernetes Secrets, HTTPS at the load balancer.
-> - **Advanced feature 2: Integration with an external service.** Hosted LLM, system prompt, timeouts, 502 on provider failure, echo mode for tests.
+
+### PII Detection and Placeholders
+
+This is the main feature. It meets goals 1 and 2. The code is in `app/services/pii.py`.
+
+- **Finding the data.** For each prompt, the proxy asks the Presidio Analyzer container where the personal data is. We ask for seven types and tell it to ignore anything it is less than 35% sure about. Presidio answers with the type, the position and a confidence score for each item. It does not change the text. We keep the bar low on purpose: hiding a harmless word costs little, but leaking a phone number costs a lot.
+- **API keys.** Presidio does not look for API keys, so we added our own detector. It has three patterns (OpenAI-style `sk-` keys, GitHub tokens and AWS access key IDs), and we send them along with every request. This way we did not have to build our own version of Presidio.
+- **Replacing.** Each value gets a numbered placeholder, such as `<PERSON_1>`, `<PERSON_2>` or `<EMAIL_ADDRESS_1>`. The same value always gets the same placeholder, so the model knows it is the same person. If two findings overlap, we keep the one Presidio is more sure about.
+- **Putting values back.** We only swap back placeholders that we created for this request. If the model invents one, we leave it as it is and log it. We never guess, because a wrong guess could show one person's details in place of another's.
+- **Failing safely.** If Presidio is down, takes longer than 5 seconds, or sends back something we cannot use, the proxy returns 503 and nothing is sent to the model.
+
+### How Well It Works
+
+We wrote a script, `scripts/measure_pii_accuracy.py`, to measure this. It builds 340 test prompts from made-up values, so we know exactly where every piece of personal data is. Then it runs them through the same code and the same Presidio container that the proxy uses.
+
+| Type | In the prompts | Hidden | Missed |
+| :-- | --: | --: | --: |
+| Email, phone, card, IP address, location, API key | 410 | 410 | 0 |
+| Person name | 260 | 256 | 4 |
+| **Total** | **670** | **666 (99.4%)** | **4** |
+
+The four misses were all names. Two were typed in lowercase, and two had almost no sentence around them (one after "Regards," and one in a subject line). The script also counts false alarms, where an ordinary word was hidden by mistake. There were 27 at first, because words like "City" and "Email" were being treated as a place and a name. We gave Presidio a short list of such words to ignore, and the count went to 0.
+
+Two honest notes. Our test prompts are tidier than real text, so the real number is probably lower. And we found the words to ignore by testing with similar prompts, so the 0 is not an independent result.
+
+### Advanced Feature 2: Integration with an External Service
+
+**Why it is here.** The AI model belongs to someone else, and we cannot control what happens to text once it gets there. The whole proxy exists to make that model safe to use. We use `openai-gpt-oss-120b`, hosted on DigitalOcean Serverless Inference.
+
+**How it works.** The code is in `app/services/llm_client.py`. It sends the model two messages. The first is an instruction we wrote: treat the placeholders as real values, and copy them exactly. The second is the cleaned prompt. The API key is kept in a Kubernetes Secret (`llm-secret`), never in the code. The model's address and name are settings, so switching to another provider would not need a code change.
+
+**How it fits in, and what happens when it fails.** Calling the model is step 5 of the pipeline, after the `pending` audit row is written. If the model takes longer than 30 seconds, returns an error or sends an empty answer, the proxy returns **502** and the audit row is closed with `llm_error`. We use 502 here and 503 for our own failures, so a client can tell "the model failed" from "we refused".
+
+**How we tested it.** When no model address is set, the proxy runs in echo mode and simply returns the cleaned prompt. This makes tests and local runs free. We also made real calls, which took about 3 to 6 seconds each. They showed us something echo mode never could: the model sometimes wrote placeholders with backslashes (`\<PERSON_1\>`), mostly inside tables, so the real values were not put back. We fixed this in two ways. Restore now accepts that form, and the instruction asks the model not to do it.
 
 ### Audit Log and Metrics
 
@@ -267,16 +310,19 @@ kubectl rollout undo deployment/proxy      # back to the previous commit
 
 > **TODO (each person writes their own), ~100 words each:** main areas and pull requests. This must match the Git history.
 
+- **Hira Irfan (LLM + PII):** wrote the Key Features section of the proposal. Built the PII feature (#10): the code that talks to Presidio, the API-key detector, the numbered placeholders, putting values back, the fail-safe behaviour, 30 unit test cases, and the accuracy script with its results. Tested the whole flow with the real model, found that it sometimes changed the placeholders, and fixed it. Found and fixed the false alarms on words like "City" and "Email". Added the instruction for the model and 18 unit test cases to the LLM client (#12), on top of Ammar's client. Presented the pipeline, state and external LLM slides, and wrote the matching sections of this report.
 - **Tung Son Le (Monitoring + Ops):** designed database schema and four metrics views (#4) and implemented two-phase audit writes (#8, #23) and the `/health` and `/health/deep` split (#9). Built CI from the first workflow (#3) to continuous deployment on DOKS with commit-tagged images and the wiring of secrets into the proxy (#14), then added the PostgreSQL integration tests, manifest validation, linting and the post-deploy smoke check (#19, #21). Added the API-key command line for Kubernetes (#15) and fixed the TLS load balancer type (#16). Set up DigitalOcean alerts and the uptime check, wrote the project plan, and coordinated merges and the report structure (#2, #18).
 
 ## Lessons Learned and Concluding Remarks
 
 > **TODO** what worked (freezing interfaces and stubs first, small PRs, CD), what we would change, and final reflections.
 
+**Test with the real thing early (Hira).** My PII code passed all its tests and still had two bugs. Both only showed up with real components: the real model changed the placeholders, and the real Presidio hid ordinary words. Tests with fakes tell you the code does what you meant. Only the real services tell you when what you meant was wrong. I also learned to measure instead of assume. The accuracy script turned "it seems to work" into a number, a list of what was missed, and a way to check a fix. One thing I would change: Ammar and I both started on the LLM client before we noticed. Agreeing on an owner for each file on the first day would have saved that.
+
 ### Current limitations
 
 - **Single-turn only.** Placeholder map lives for one request, so a follow-up message cannot refer back to `<PERSON_1>`. Supporting conversations would mean storing the map, encrypted and with an expiry.
 - **One database instance on one node.** Data survives pod restarts and rescheduling on the DigitalOcean Volume, but there is no replica or automated backup, and a node failure means downtime until DigitalOcean replaces the node.
-- **Detection is only as good as Presidio and our patterns.** PII the analyzer misses is forwarded to the LLM.
+- **Detection is only as good as Presidio and our patterns.** Anything Presidio misses is sent to the model. We know of these gaps: names typed in lowercase or with little context, API keys in formats other than our three, text that is not in English, and indirect clues such as a job title. If the model rewrites a placeholder into a different form, the value is not put back.
 - **No audit retention policy.** Audit rows are kept indefinitely; a scheduled cleanup job would be the next step.
 
