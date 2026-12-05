@@ -125,3 +125,49 @@ def test_llm_failure_is_502_and_audit_row_is_closed(fakes, monkeypatch):
     assert r.status_code == 502
     status, error_code = fakes["completed"][0][1], fakes["completed"][0][4]
     assert (status, error_code) == ("error", "llm_error")
+
+
+# ------------------------------------------------------------ admin metrics
+
+
+@pytest.fixture
+def fake_metrics(monkeypatch):
+    """Records which tenant was asked for; real auth rules, fake database."""
+    asked = []
+
+    def fake_get_metrics(tenant_name=None):
+        asked.append(tenant_name)
+        return {"scope": "tenant" if tenant_name else "all_tenants", "tenants": []}
+
+    def fake_auth(api_key):
+        if api_key != HEADERS["X-API-Key"]:
+            raise HTTPException(401, "Invalid API key")
+        return Tenant(id=1, name="Test Team")
+
+    monkeypatch.setattr(main.metrics, "get_metrics", fake_get_metrics)
+    monkeypatch.setattr(auth, "authenticate", fake_auth)
+    monkeypatch.setattr(main.settings, "admin_key", "admin-secret-value")
+    return asked
+
+
+def test_metrics_need_a_key(fake_metrics):
+    assert client.get("/admin/metrics").status_code == 401
+    assert fake_metrics == []
+
+
+def test_tenant_key_sees_only_its_own_tenant(fake_metrics):
+    r = client.get("/admin/metrics", headers=HEADERS)
+    assert r.status_code == 200
+    assert fake_metrics == ["Test Team"]
+
+
+def test_admin_key_sees_all_tenants(fake_metrics):
+    r = client.get("/admin/metrics", headers={"X-Admin-Key": "admin-secret-value"})
+    assert r.status_code == 200
+    assert fake_metrics == [None]
+
+
+def test_wrong_admin_key_is_rejected(fake_metrics):
+    r = client.get("/admin/metrics", headers={"X-Admin-Key": "guess"})
+    assert r.status_code == 401
+    assert fake_metrics == []

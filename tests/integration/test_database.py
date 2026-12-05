@@ -20,7 +20,7 @@ from fastapi import HTTPException
 
 from app.config import settings
 from app.schemas import Tenant
-from app.services import audit, auth, health, keygen
+from app.services import audit, auth, health, keygen, metrics
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 SQL_DIR = Path(__file__).resolve().parents[2] / "docs" / "database"
@@ -182,3 +182,29 @@ def test_deep_health_database_check(db, monkeypatch):
     assert health.check_database() == "ok"
     monkeypatch.setattr(settings, "database_url", "postgresql://nobody@127.0.0.1:1/none")
     assert health.check_database() == "down"
+
+
+# ------------------------------------------------------------ /admin/metrics data
+
+
+def test_metrics_are_scoped_to_one_tenant(db):
+    for tenant_id, status, latency, counts in [
+        (1, "ok", 100, '{"PERSON": 2}'),
+        (1, "error", 300, "{}"),
+        (2, "ok", 50, '{"EMAIL_ADDRESS": 1}'),
+    ]:
+        db.execute(
+            "INSERT INTO audit_log (request_id, tenant_id, status, latency_ms, entity_counts) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (str(uuid.uuid4()), tenant_id, status, latency, counts),
+        )
+
+    mine = metrics.get_metrics("Demo Team A")
+    assert mine["scope"] == "tenant"
+    assert [t["tenant"] for t in mine["tenants"]] == ["Demo Team A"]
+    team_a = mine["tenants"][0]
+    assert (team_a["requests"], team_a["errors"], team_a["error_pct"]) == (2, 1, 50.0)
+    assert team_a["pii_caught"] == {"PERSON": 2}
+
+    everyone = metrics.get_metrics()
+    assert {t["tenant"] for t in everyone["tenants"]} == {"Demo Team A", "Demo Team B"}
