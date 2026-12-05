@@ -18,7 +18,7 @@ from app.schemas import (
     CreatedApiKeyResponse,
     HealthResponse,
 )
-from app.services import auth, keygen
+from app.services import auth, keygen, metrics
 from app.services import health as health_checks  # aliased: main.py also defines a health() route
 
 # Configure logging - stdout is the log destination under Docker and Kubernetes - never write to files.
@@ -80,6 +80,24 @@ def health_deep(response: Response) -> HealthResponse:
         return HealthResponse(status="degraded", checks=checks)
 
     return HealthResponse(status="ok", checks=checks)
+
+@app.get("/admin/metrics")
+def admin_metrics(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+) -> dict:
+    """Usage metrics for the Streamlit admin tab, from the audit log views.
+
+    A tenant key (X-API-Key) sees only its own tenant; the admin key
+    (X-Admin-Key) sees every tenant. Outside admin_router because the UI
+    authenticates with the tenant key from its sidebar.
+    """
+    if x_admin_key is not None:
+        auth.require_admin_key(x_admin_key)
+        return metrics.get_metrics()
+    tenant = auth.authenticate(x_api_key)
+    return metrics.get_metrics(tenant.name)
+
 
 admin_router = APIRouter(
     prefix="/admin",
