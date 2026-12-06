@@ -1,5 +1,7 @@
 # Presidio Analyzer - finds PII in prompts for services/pii.py.
-# Stateless, so a plain Deployment. Two replicas (proposal)
+# Stateless, so a plain Deployment. The proposal called for two replicas, but each
+# needs 1Gi and our single s-2vcpu-4gb node has room for one. A second replica
+# needs a second node (~$24/mo), which we only ran for the Dec 2 demo.
 
 apiVersion: apps/v1
 kind: Deployment
@@ -8,7 +10,7 @@ metadata:
   labels:
     app: presidio-analyzer
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: presidio-analyzer
