@@ -24,7 +24,7 @@ This risk is real: in 2023, Samsung restricted employee use of generative AI aft
 
 ## Objectives
 
-We wanted a team to be able to use a hosted AI model without giving it anyone's personal data. We set four goals that we could actually check:
+We wanted a team to be able to use a hosted AI model without giving it anyone's personal data. We set four checkable goals:
 
 1. **Personal data stays inside.** Names, emails, phone numbers, card numbers, IP addresses, locations and API keys are swapped for placeholders before the model is called.
 2. **The answer is still useful.** The real values are put back, so the user reads a normal reply.
@@ -84,7 +84,7 @@ The proxy **fails closed**: if PII detection or the database is down, it returns
 
 **Why we built it this way**
 
-- **Requests are handled right away, with no queue.** A queue would have to hold the original prompts while they wait, and that is the very data we do not want to store. The downside is that a slow model keeps a worker busy, so every outside call has a time limit.
+- **Requests are handled right away, with no queue.** A queue would have to hold the original prompts while they wait, the very data we avoid storing. The downside is that a slow model keeps a worker busy, so every outside call has a time limit.
 - **Presidio finds the data, and our own code replaces it.** Presidio's own replacing tool gives every name the same label and does not remember which value was where. We need numbered placeholders and a way to put the values back.
 - **One database.** Running several copies was out of scope. The data sits on a persistent volume, and the proxy refuses requests while the database is down.
 - **The audit row is written in two steps.** Writing it before the model is called means that even a crash leaves a `pending` row behind. It costs one extra write per request.
@@ -141,7 +141,7 @@ This is the main feature. It meets goals 1 and 2. The code is in `app/services/p
 
 ### How Well It Works
 
-We wrote a script, `scripts/measure_pii_accuracy.py`, to measure this. It builds 340 test prompts from made-up values, so we know exactly where every piece of personal data is. Then it runs them through the same code and the same Presidio container that the proxy uses.
+We wrote a script, `scripts/measure_pii_accuracy.py`, to measure this. It builds 340 test prompts from made-up values, so we know exactly where every PII value is. Then it runs them through the same code and the same Presidio container that the proxy uses.
 
 | Type | In the prompts | Hidden | Missed |
 | :-- | --: | --: | --: |
@@ -161,7 +161,7 @@ Two honest notes. Our test prompts are tidier than real text, so the real number
 
 **How it fits in, and what happens when it fails.** Calling the model is step 5 of the pipeline, after the `pending` audit row is written. If the model takes longer than 30 seconds, returns an error or sends an empty answer, the proxy returns **502** and the audit row is closed with `llm_error`. We use 502 here and 503 for our own failures, so a client can tell "the model failed" from "we refused".
 
-**How we tested it.** When no model address is set, the proxy runs in echo mode and simply returns the cleaned prompt. This makes tests and local runs free. We also made real calls, which took about 3 to 6 seconds each. They showed us something echo mode never could: the model sometimes wrote placeholders with backslashes (`\<PERSON_1\>`), mostly inside tables, so the real values were not put back. We fixed this in two ways. Restore now accepts that form, and the instruction asks the model not to do it.
+**How we tested it.** When no model address is set, the proxy runs in echo mode and simply returns the cleaned prompt. We also made real calls, which took about 3 to 6 seconds each. They showed us something echo mode never could: the model sometimes wrote placeholders with backslashes (`\<PERSON_1\>`), mostly inside tables, so the real values were not put back. We fixed this in two ways. Restore now accepts that form, and the instruction asks the model not to do it.
 
 ### Audit Log and Metrics
 
@@ -393,16 +393,14 @@ We used AI to help configure HTTPS enforcement between Cloudflare and the Digita
 
 ## Individual Contributions
 
-> **TODO (each person writes their own), ~100 words each:** main areas and pull requests. This must match the Git history.
-
 - **Hira Irfan (LLM + PII):** wrote the Key Features section of the proposal. Built the PII feature (#10): the code that talks to Presidio, the API-key detector, the numbered placeholders, putting values back, the fail-safe behaviour, 30 unit test cases, and the accuracy script with its results. Tested the whole flow with the real model, found that it sometimes changed the placeholders, and fixed it. Found and fixed the false alarms on words like "City" and "Email". Added the instruction for the model and 18 unit test cases to the LLM client (#12), on top of Ammar's client. Presented the pipeline, state and external LLM slides, and wrote the matching sections of this report.
 - **Tung Son Le (Monitoring + Ops):** designed database schema and four metrics views (#4) and implemented two-phase audit writes (#8, #23) and the `/health` and `/health/deep` split (#9). Built CI from the first workflow (#3) to continuous deployment on DOKS with commit-tagged images and the wiring of secrets into the proxy (#14), then added the PostgreSQL integration tests, manifest validation, linting and the post-deploy smoke check (#19, #21). Added the API-key command line for Kubernetes (#15) and fixed the TLS load balancer type (#16). Set up DigitalOcean alerts and the uptime check, wrote the project plan, and coordinated merges and the report structure (#2, #18).
-- **Daniel Nolfi (Cloudflare DNS + Cloud, Application, and Network Security + Streamlit UI):** wrote the Objectives and Initial Team Reasoning sections of the proposal. Designed and implemented the application, cloud, and network security features. Implemented tenant authorization via API keys, application-level rate limiting, configured HTTPS scheme from our domain to the DO Load Balancer, configured LLM_API key secret in DOKS and created Streamlit UI (#11). Configured Cloudflare DNS for hosting domain and implemented Cloudflare security features (#11). Also developed key creation, deletion, and rotation admin endpoints (POST + GET /admin/tenants/{tenant_id}/keys, DELETE /admin/tenants/{tenant_id}/keys/{key_id}, POST /admin/tenants/{tenant_id}/keys/{key_id}/rotate) and configured admin API key secret in DOKS (#20).
+- **Daniel Nolfi (Cloudflare DNS + Cloud, Application, and Network Security + Streamlit UI):** wrote the Objectives and Initial Team Reasoning sections of the proposal. Designed and implemented the application, cloud, and network security features. Implemented tenant authorization via API keys, application-level rate limiting, configured HTTPS scheme from our domain to the DO Load Balancer, configured LLM_API key secret in DOKS and created Streamlit UI (#11). Configured Cloudflare DNS for hosting domain and implemented Cloudflare security features (#11). Also developed key creation, deletion, and rotation admin endpoints (create, list, revoke, rotate) and configured admin API key secret in DOKS (#20).
 - **Muhammad Ammar Mustafa (App + Deployment):** wrote the proposal's Motivation (#1). Built the app skeleton the team's work plugged into (#5): FastAPI routes, the ordered pipeline with its 503/502 failure rules, stub services, and the Docker and Compose setup. Wrote the first model client (#6). Deployed to Kubernetes: the proxy with two replicas, health probes and a load balancer (#7), Postgres as a StatefulSet on a DigitalOcean Volume, Presidio and the ConfigMap (#13), and Daniel's UI on its own load balancer, added to continuous deployment (#17). Cleared the container registry that was blocking deploys, presented the orchestration slide and recorded the demo video with the team's input.
 
 ## Lessons Learned and Concluding Remarks
 
-**Test with the real thing early** Our PII code passed all its tests and still had two bugs. Both only showed up with real components: the real model changed the placeholders, and the real Presidio hid ordinary words. Tests with fakes tell you the code does what you meant. Only the real services tell you when what you meant was wrong. We also learned to measure instead of assume. The accuracy script turned "it seems to work" into a number, a list of what was missed, and a way to check a fix. One thing we would change: two of us started on the LLM client before we noticed. Agreeing on an owner for each file on the first day would have saved that.
+**Test with the real thing early** Our PII code passed all its tests and still had two bugs. Both only showed up with real components: the real model changed the placeholders, and the real Presidio hid ordinary words. Tests with fakes tell you the code does what you meant. Only the real services tell you when what you meant was wrong. The accuracy script turned "it seems to work" into a number, a list of what was missed, and a way to check a fix. One thing we would change: two of us started on the LLM client before we noticed. Agreeing on an owner for each file on the first day would have saved that.
 
 **HTTPS enforcement with outbound LLM calls + User Accounts** Currently, outbound traffic to our external LLM uses HTTPS with TLS verification based on the DOKS configuration. However, there is no check for HTTPS in the code that verifies this, so to defend against a misconfiguration it would be good practice to have it implemented. Furthermore, instead of having keys issued using a script or calls to admin endpoints, we could have a way for users to sign up for an account which would then issue a key upon creation or through OAuth.
 
