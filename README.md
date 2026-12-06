@@ -24,7 +24,7 @@ This risk is real: in 2023, Samsung restricted employee use of generative AI aft
 
 ## Objectives
 
-We wanted a team to be able to use a hosted AI model without giving it anyone's personal data. We set four goals that we could actually check:
+We wanted a team to be able to use a hosted AI model without giving it anyone's personal data. We set four checkable goals:
 
 1. **Personal data stays inside.** Names, emails, phone numbers, card numbers, IP addresses, locations and API keys are swapped for placeholders before the model is called.
 2. **The answer is still useful.** The real values are put back, so the user reads a normal reply.
@@ -84,7 +84,7 @@ The proxy **fails closed**: if PII detection or the database is down, it returns
 
 **Why we built it this way**
 
-- **Requests are handled right away, with no queue.** A queue would have to hold the original prompts while they wait, and that is the very data we do not want to store. The downside is that a slow model keeps a worker busy, so every outside call has a time limit.
+- **Requests are handled right away, with no queue.** A queue would have to hold the original prompts while they wait, the very data we avoid storing. The downside is that a slow model keeps a worker busy, so every outside call has a time limit.
 - **Presidio finds the data, and our own code replaces it.** Presidio's own replacing tool gives every name the same label and does not remember which value was where. We need numbered placeholders and a way to put the values back.
 - **One database.** Running several copies was out of scope. The data sits on a persistent volume, and the proxy refuses requests while the database is down.
 - **The audit row is written in two steps.** Writing it before the model is called means that even a crash leaves a `pending` row behind. It costs one extra write per request.
@@ -125,7 +125,7 @@ The application included a number of security enhancements to protect secrets, e
 Furthermore, upon creation, API keys were stored as hashed values in our `api_keys` table and never as plaintext to keep user secrets safe. 
 Per-tenant rate limiting was implemented to prevent an excessive number of requests by querying a tenant's requests in the `audit_log` table and returning **429** if they exceeded 60 requests in one minute. 
 Our external `LLM_API_KEY` secret for `openai-gpt-oss-120b` and our `ADMIN_KEY` were stored securely using Kubernetes secrets (secretKeyRef) in `app-deployment.yaml` and set in the cluster. 
-An HTTPS scheme was implemented to enforce HTTPS traffic between the browser, our domain hosted on Cloudflare, and the DO Load Balancer. Let's Encrypt certificates were generated on Cloudflare for our domain, and they were attached to the Load Balancer as an annotation in `app-service.yaml`, along with port 443 to ensure only HTTPS traffic was served to our load balancer. Additionally, advanced features were configured on Cloudflare to enforce TLS 1.3, issue challenges to bots, and to block traffic outside of the United States and Canada.
+An HTTPS scheme was implemented to enforce HTTPS traffic between the browser, our domain hosted on Cloudflare, and the DO Load Balancer. Cloudflare origin certificates were generated for our domain, and they were attached to the Load Balancer as an annotation in `app-service.yaml`, along with port 443 to ensure only HTTPS traffic was served to our load balancer. Additionally, advanced features were configured on Cloudflare to enforce TLS 1.3, issue challenges to bots, and to block traffic outside of the United States and Canada.
 The main application code security features are in `app/services/auth.py` and `app/services/keygen.py`.
 This meets the requirement for security enhancements.
 
@@ -141,7 +141,7 @@ This is the main feature. It meets goals 1 and 2. The code is in `app/services/p
 
 ### How Well It Works
 
-We wrote a script, `scripts/measure_pii_accuracy.py`, to measure this. It builds 340 test prompts from made-up values, so we know exactly where every piece of personal data is. Then it runs them through the same code and the same Presidio container that the proxy uses.
+We wrote a script, `scripts/measure_pii_accuracy.py`, to measure this. It builds 340 test prompts from made-up values, so we know exactly where every PII value is. Then it runs them through the same code and the same Presidio container that the proxy uses.
 
 | Type | In the prompts | Hidden | Missed |
 | :-- | --: | --: | --: |
@@ -161,7 +161,7 @@ Two honest notes. Our test prompts are tidier than real text, so the real number
 
 **How it fits in, and what happens when it fails.** Calling the model is step 5 of the pipeline, after the `pending` audit row is written. If the model takes longer than 30 seconds, returns an error or sends an empty answer, the proxy returns **502** and the audit row is closed with `llm_error`. We use 502 here and 503 for our own failures, so a client can tell "the model failed" from "we refused".
 
-**How we tested it.** When no model address is set, the proxy runs in echo mode and simply returns the cleaned prompt. This makes tests and local runs free. We also made real calls, which took about 3 to 6 seconds each. They showed us something echo mode never could: the model sometimes wrote placeholders with backslashes (`\<PERSON_1\>`), mostly inside tables, so the real values were not put back. We fixed this in two ways. Restore now accepts that form, and the instruction asks the model not to do it.
+**How we tested it.** When no model address is set, the proxy runs in echo mode and simply returns the cleaned prompt. We also made real calls, which took about 3 to 6 seconds each. They showed us something echo mode never could: the model sometimes wrote placeholders with backslashes (`\<PERSON_1\>`), mostly inside tables, so the real values were not put back. We fixed this in two ways. Restore now accepts that form, and the instruction asks the model not to do it.
 
 ### Audit Log and Metrics
 
@@ -226,6 +226,36 @@ curl -X POST https://api.promptveil.online/v1/chat \
 ```
 
 The answer is JSON with four fields: `request_id`, `reply`, `pii_entities_found` and `latency_ms`. Interactive API docs are at `https://api.promptveil.online/docs`.
+
+For admin key management, use the following curl commands:
+
+1. Create a key (201 Created): Returns the plaintext `api_key` once along with its `id`:
+
+```bash
+curl -X POST https://api.promptveil.online/admin/tenants/<TENANT_ID>/keys \
+  -H "X-Admin-Key: <ADMIN_KEY>"
+```
+
+2. List active keys (200 OK) (handy to look up `<KEY_ID>`):
+
+```bash
+curl https://api.promptveil.online/admin/tenants/<TENANT_ID>/keys \
+  -H "X-Admin-Key: <ADMIN_KEY>"
+```
+
+3. Rotate a key (200 OK): Atomically revokes `<KEY_ID>` and returns a new plaintext `api_key` once:
+
+```bash
+curl -X POST https://api.promptveil.online/admin/tenants/<TENANT_ID>/keys/<KEY_ID>/rotate \
+  -H "X-Admin-Key: <ADMIN_KEY>"
+```
+
+4. Delete / revoke a key (204 No Content): (The `-i` flag on `DELETE` prints the response headers so you can see `204 No Content`, since the body is empty.)
+
+```bash
+curl -i -X DELETE https://api.promptveil.online/admin/tenants/<TENANT_ID>/keys/<KEY_ID> \
+  -H "X-Admin-Key: <ADMIN_KEY>"
+```
 
 ## Development Guide
 
@@ -359,20 +389,18 @@ kubectl rollout undo deployment/proxy      # back to the previous commit
 
 ## AI Assistance & Verification (Summary)
 
-We used AI to help configure our HTTPS enforcement to the DO load balancer with our certificates from Cloudflare. While the AI interaction was able to provide most of the details in helping with the configuration, it failed to mention that we needed to set `service.beta.kubernetes.io/do-loadbalancer-type: "REGIONAL"`, as the created load balancer was of `REGIONAL_NETWORK` type, and could only serves raw transport layer traffic and cannot terminate TLS. This oversight resulted in Cloudflare returning a **525** error as it could not complete the TLS handshake when we tried to set our `api.promptveil.online` A record on Cloudflare for the `/health` and `/health/deep` endpoints, as well as for testing our rate limiting to `/v1/chat` against curl requests. After creating a new load balancer and setting the correct annotation for `do-loadbalancer-type` to `REGIONAL`, the A record was updated with the new IP address and the TLS handshake was able to be completed. We were then able to successfully implement the endpoints and test the rate limiting against curl requests. 
+We used AI to help configure HTTPS enforcement between Cloudflare and the DigitalOcean load balancer in `app-service.yaml`, including the certificate, protocol, and TLS-port annotations. However, the AI never mentioned that we needed to set `service.beta.kubernetes.io/do-loadbalancer-type: "REGIONAL"`. Our load balancer was created as REGIONAL_NETWORK, a layer-4 type that cannot terminate TLS and silently ignores the certificate annotations (newer DOKS versions default to this type). Cloudflare therefore returned a **525** for `api.promptveil.online`, and the domain could not receive requests. We caught this by testing the domain manually, not from the AI's output. Fixing it required deleting the Service, recreating it with the REGIONAL annotation, and updating the Cloudflare A record to the new IP. We verified the fix by confirming the TLS handshake completed and testing `/health`, `/health/deep`, and `/v1/chat` (including rate limiting) with curl over HTTPS. See ai-session.md for the full exchange.
 
 ## Individual Contributions
 
-> **TODO (each person writes their own), ~100 words each:** main areas and pull requests. This must match the Git history.
-
 - **Hira Irfan (LLM + PII):** wrote the Key Features section of the proposal. Built the PII feature (#10): the code that talks to Presidio, the API-key detector, the numbered placeholders, putting values back, the fail-safe behaviour, 30 unit test cases, and the accuracy script with its results. Tested the whole flow with the real model, found that it sometimes changed the placeholders, and fixed it. Found and fixed the false alarms on words like "City" and "Email". Added the instruction for the model and 18 unit test cases to the LLM client (#12), on top of Ammar's client. Presented the pipeline, state and external LLM slides, and wrote the matching sections of this report.
 - **Tung Son Le (Monitoring + Ops):** designed database schema and four metrics views (#4) and implemented two-phase audit writes (#8, #23) and the `/health` and `/health/deep` split (#9). Built CI from the first workflow (#3) to continuous deployment on DOKS with commit-tagged images and the wiring of secrets into the proxy (#14), then added the PostgreSQL integration tests, manifest validation, linting and the post-deploy smoke check (#19, #21). Added the API-key command line for Kubernetes (#15) and fixed the TLS load balancer type (#16). Set up DigitalOcean alerts and the uptime check, wrote the project plan, and coordinated merges and the report structure (#2, #18).
-- **Daniel Nolfi (Cloudflare DNS + Cloud, Application, and Network Security + Streamlit UI):** wrote the Objectives and Initial Team Reasoning sections of the proposal. Designed and implemented the application, cloud, and network security features. Implemented tenant authorization via API keys, application-level rate limiting, configured HTTPS scheme from our domain to the DO Load Balancer, configured LLM_API key secret in DOKS and created Streamlit UI (#11). Configured Cloudflare DNS for hosting domain and implemented Cloudflare security features (#11). Also developed key creation, deletion, and rotation admin endpoints (POST + GET /admin/tenants/{tenant_id}/keys, DELETE /admin/tenants/{tenant_id}/keys/{key_id}, POST /admin/tenants/{tenant_id}/keys/{key_id}/rotate) and configured admin API key secret in DOKS (#20).
+- **Daniel Nolfi (Cloudflare DNS + Cloud, Application, and Network Security + Streamlit UI):** wrote the Objectives and Initial Team Reasoning sections of the proposal. Designed and implemented the application, cloud, and network security features. Implemented tenant authorization via API keys, application-level rate limiting, configured HTTPS scheme from our domain to the DO Load Balancer, configured LLM_API key secret in DOKS and created Streamlit UI (#11). Configured Cloudflare DNS for hosting domain and implemented Cloudflare security features (#11). Also developed key creation, deletion, and rotation admin endpoints (create, list, revoke, rotate) and configured admin API key secret in DOKS (#20).
 - **Muhammad Ammar Mustafa (App + Deployment):** wrote the proposal's Motivation (#1). Built the app skeleton the team's work plugged into (#5): FastAPI routes, the ordered pipeline with its 503/502 failure rules, stub services, and the Docker and Compose setup. Wrote the first model client (#6). Deployed to Kubernetes: the proxy with two replicas, health probes and a load balancer (#7), Postgres as a StatefulSet on a DigitalOcean Volume, Presidio and the ConfigMap (#13), and Daniel's UI on its own load balancer, added to continuous deployment (#17). Cleared the container registry that was blocking deploys, presented the orchestration slide and recorded the demo video with the team's input.
 
 ## Lessons Learned and Concluding Remarks
 
-**Test with the real thing early** Our PII code passed all its tests and still had two bugs. Both only showed up with real components: the real model changed the placeholders, and the real Presidio hid ordinary words. Tests with fakes tell you the code does what you meant. Only the real services tell you when what you meant was wrong. We also learned to measure instead of assume. The accuracy script turned "it seems to work" into a number, a list of what was missed, and a way to check a fix. One thing we would change: two of us started on the LLM client before we noticed. Agreeing on an owner for each file on the first day would have saved that.
+**Test with the real thing early** Our PII code passed all its tests and still had two bugs. Both only showed up with real components: the real model changed the placeholders, and the real Presidio hid ordinary words. Tests with fakes tell you the code does what you meant. Only the real services tell you when what you meant was wrong. The accuracy script turned "it seems to work" into a number, a list of what was missed, and a way to check a fix. One thing we would change: two of us started on the LLM client before we noticed. Agreeing on an owner for each file on the first day would have saved that.
 
 **HTTPS enforcement with outbound LLM calls + User Accounts** Currently, outbound traffic to our external LLM uses HTTPS with TLS verification based on the DOKS configuration. However, there is no check for HTTPS in the code that verifies this, so to defend against a misconfiguration it would be good practice to have it implemented. Furthermore, instead of having keys issued using a script or calls to admin endpoints, we could have a way for users to sign up for an account which would then issue a key upon creation or through OAuth.
 
