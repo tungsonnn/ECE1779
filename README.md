@@ -186,7 +186,42 @@ A merge to `main` runs the same checks, then deploys. Images for the proxy and t
 
 ## User Guide
 
-> **TODO:** get an API key, open the UI and paste the key in the sidebar, send a prompt with PII and read the before/after view, see a 401 with a wrong key, open the admin page. Show the same request with `curl`. Store screenshots under `docs/images/` and link them with relative paths so they show on GitHub.
+You need one thing: a **tenant API key**. The TA's key was sent by email (see Environment Configuration). Nothing has to be installed.
+
+### Using the web app
+
+1. Open **https://app.promptveil.online**.
+2. In the left sidebar, paste the key into **Tenant API Key (X-API-Key)**.
+3. On the **Playground** tab, click a sample under **Synthetic Test Samples** (for example **Customer Support Email**), or type your own prompt. The samples use fake data.
+4. Click **Send Through Proxy**. After a few seconds you will see:
+   - **Status: 200 OK**
+   - **PII Entities Scrubbed**: how many items were hidden before the model was called
+   - **End-to-End Latency** and a **Request ID** (the same ID is in the audit log)
+   - **Original Prompt** next to **Restored LLM Reply**. The reply contains the real names and emails again, although the model only ever saw placeholders such as `<PERSON_1>`.
+5. Open the **Admin & Audit** tab and click **Sync Backend Admin API** to see your tenant's usage from the database: requests, error rate, latency and PII caught by type. No prompt text is stored or shown.
+6. Open the **Health & Security** tab and click **Refresh Health Probe** to check the proxy.
+
+### What the errors mean
+
+| You see | Why | What to do |
+| :-- | :-- | :-- |
+| **401 Unauthorized** | Key missing or wrong | Check the key in the sidebar |
+| **429 Rate Limit Exceeded** | More than 60 requests in a minute | Wait a minute |
+| **503 Fail-Closed Protection** | We could not check or record the prompt, so nothing was sent | Try again shortly |
+| **502 Upstream LLM Provider Unavailable** | The model did not answer | Try again shortly |
+
+To see a 401 yourself, change one character of the key and send again.
+
+### Using the API directly
+
+```bash
+curl -X POST https://api.promptveil.online/v1/chat \
+  -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "Write a short reply to Jane Doe at jane.doe@example.com."}'
+```
+
+The answer is JSON with four fields: `request_id`, `reply`, `pii_entities_found` and `latency_ms`. Interactive API docs are at `https://api.promptveil.online/docs`.
 
 ## Development Guide
 
