@@ -13,7 +13,7 @@ A multi-tenant HTTPS proxy that removes personal data (PII) and secrets from pro
 
 ## Video Demo
 
-> **TODO:** link to the 2–5 minute video (YouTube, Dropbox or Google Drive, viewable without asking for access). It must show the app running on DOKS.
+[Demo Link](https://drive.google.com/file/d/1UUO9eERobLy7WAGAV8yhWEf9xbytbSSd/view?usp=sharing)
 
 ## Motivation
 Large language models (LLMs) are now part of everyday work: staff paste customer emails into chatbots to draft replies,
@@ -242,7 +242,7 @@ cp .env.example .env
 
 Other settings have working defaults in `docker-compose.yml` and `app/config.py`: `DATABASE_URL`, `PRESIDIO_URL`, `RATE_LIMIT_PER_MINUTE` (60), `LLM_TIMEOUT_SECONDS` (30), `LOG_LEVEL`.
 
-> **TODO:** state "Credentials sent to TA" here once the two emails are sent.
+Credentials sent to TA.
 
 ### Database and Storage
 
@@ -367,11 +367,9 @@ We used AI to help configure our HTTPS enforcement to the DO load balancer with 
 
 ## Lessons Learned and Concluding Remarks
 
-> **TODO** what worked (freezing interfaces and stubs first, small PRs, CD), what we would change, and final reflections.
+**Test with the real thing early** My PII code passed all its tests and still had two bugs. Both only showed up with real components: the real model changed the placeholders, and the real Presidio hid ordinary words. Tests with fakes tell you the code does what you meant. Only the real services tell you when what you meant was wrong. I also learned to measure instead of assume. The accuracy script turned "it seems to work" into a number, a list of what was missed, and a way to check a fix. One thing I would change: Ammar and I both started on the LLM client before we noticed. Agreeing on an owner for each file on the first day would have saved that.
 
-**Test with the real thing early (Hira).** My PII code passed all its tests and still had two bugs. Both only showed up with real components: the real model changed the placeholders, and the real Presidio hid ordinary words. Tests with fakes tell you the code does what you meant. Only the real services tell you when what you meant was wrong. I also learned to measure instead of assume. The accuracy script turned "it seems to work" into a number, a list of what was missed, and a way to check a fix. One thing I would change: Ammar and I both started on the LLM client before we noticed. Agreeing on an owner for each file on the first day would have saved that.
-
-**HTTPS enforcement with outbound LLM calls + User Accounts (Daniel).** Currently, outbound traffic to our external LLM uses HTTPS with TLS verification based on the DOKS configuration. However, there is no check for HTTPS in the code that verifies this, so to defend against a misconfiguration it would be good practice to have it implemented. Furthermore, instead of having keys issued using a script or calls to admin endpoints, we could have a way for users to sign up for an account which would then issue a key upon creation or through OAuth.
+**HTTPS enforcement with outbound LLM calls + User Accounts** Currently, outbound traffic to our external LLM uses HTTPS with TLS verification based on the DOKS configuration. However, there is no check for HTTPS in the code that verifies this, so to defend against a misconfiguration it would be good practice to have it implemented. Furthermore, instead of having keys issued using a script or calls to admin endpoints, we could have a way for users to sign up for an account which would then issue a key upon creation or through OAuth.
 
 ### Current limitations
 
