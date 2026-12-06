@@ -125,7 +125,7 @@ The application included a number of security enhancements to protect secrets, e
 Furthermore, upon creation, API keys were stored as hashed values in our `api_keys` table and never as plaintext to keep user secrets safe. 
 Per-tenant rate limiting was implemented to prevent an excessive number of requests by querying a tenant's requests in the `audit_log` table and returning **429** if they exceeded 60 requests in one minute. 
 Our external `LLM_API_KEY` secret for `openai-gpt-oss-120b` and our `ADMIN_KEY` were stored securely using Kubernetes secrets (secretKeyRef) in `app-deployment.yaml` and set in the cluster. 
-An HTTPS scheme was implemented to enforce HTTPS traffic between the browser, our domain hosted on Cloudflare, and the DO Load Balancer. Let's Encrypt certificates were generated on Cloudflare for our domain, and they were attached to the Load Balancer as an annotation in `app-service.yaml`, along with port 443 to ensure only HTTPS traffic was served to our load balancer. Additionally, advanced features were configured on Cloudflare to enforce TLS 1.3, issue challenges to bots, and to block traffic outside of the United States and Canada.
+An HTTPS scheme was implemented to enforce HTTPS traffic between the browser, our domain hosted on Cloudflare, and the DO Load Balancer. Cloudflare origin certificates were generated for our domain, and they were attached to the Load Balancer as an annotation in `app-service.yaml`, along with port 443 to ensure only HTTPS traffic was served to our load balancer. Additionally, advanced features were configured on Cloudflare to enforce TLS 1.3, issue challenges to bots, and to block traffic outside of the United States and Canada.
 The main application code security features are in `app/services/auth.py` and `app/services/keygen.py`.
 This meets the requirement for security enhancements.
 
@@ -222,6 +222,36 @@ curl -X POST https://api.promptveil.online/v1/chat \
 ```
 
 The answer is JSON with four fields: `request_id`, `reply`, `pii_entities_found` and `latency_ms`. Interactive API docs are at `https://api.promptveil.online/docs`.
+
+For admin key management, use the following curl commands:
+
+1. Create a key (201 Created): Returns the plaintext `api_key` once along with its `id`:
+
+```bash
+curl -X POST https://api.promptveil.online/admin/tenants/<TENANT_ID>/keys \
+  -H "X-Admin-Key: <ADMIN_KEY>"
+```
+
+2. List active keys (200 OK) (handy to look up `<KEY_ID>`):
+
+```bash
+curl https://api.promptveil.online/admin/tenants/<TENANT_ID>/keys \
+  -H "X-Admin-Key: <ADMIN_KEY>"
+```
+
+3. Rotate a key (200 OK): Atomically revokes `<KEY_ID>` and returns a new plaintext `api_key` once:
+
+```bash
+curl -X POST https://api.promptveil.online/admin/tenants/<TENANT_ID>/keys/<KEY_ID>/rotate \
+  -H "X-Admin-Key: <ADMIN_KEY>"
+```
+
+4. Delete / revoke a key (204 No Content): (The `-i` flag on `DELETE` prints the response headers so you can see `204 No Content`, since the body is empty.)
+
+```bash
+curl -i -X DELETE https://api.promptveil.online/admin/tenants/<TENANT_ID>/keys/<KEY_ID> \
+  -H "X-Admin-Key: <ADMIN_KEY>"
+```
 
 ## Development Guide
 
@@ -355,7 +385,7 @@ kubectl rollout undo deployment/proxy      # back to the previous commit
 
 ## AI Assistance & Verification (Summary)
 
-We used AI to help configure our HTTPS enforcement to the DO load balancer with our certificates from Cloudflare. While the AI interaction was able to provide most of the details in helping with the configuration, it failed to mention that we needed to set `service.beta.kubernetes.io/do-loadbalancer-type: "REGIONAL"`, as the created load balancer was of `REGIONAL_NETWORK` type, and could only serves raw transport layer traffic and cannot terminate TLS. This oversight resulted in Cloudflare returning a **525** error as it could not complete the TLS handshake when we tried to set our `api.promptveil.online` A record on Cloudflare for the `/health` and `/health/deep` endpoints, as well as for testing our rate limiting to `/v1/chat` against curl requests. After creating a new load balancer and setting the correct annotation for `do-loadbalancer-type` to `REGIONAL`, the A record was updated with the new IP address and the TLS handshake was able to be completed. We were then able to successfully implement the endpoints and test the rate limiting against curl requests. 
+We used AI to help configure our HTTPS enforcement to the DO load balancer with our certificates from Cloudflare. While the AI interaction was able to provide most of the details in helping with the configuration, it failed to mention that we needed to set `service.beta.kubernetes.io/do-loadbalancer-type: "REGIONAL"`, as the created load balancer was of `REGIONAL_NETWORK` type, and could only serve raw transport layer traffic and could not terminate TLS. This oversight resulted in Cloudflare returning a **525** error as it could not complete the TLS handshake when we tried to set our `api.promptveil.online` A record on Cloudflare for the `/health` and `/health/deep` endpoints, as well as for testing our rate limiting to `/v1/chat` against curl requests. AI was able to assist us in setting up part of the configuration for HTTPS in our `app-service.yaml`; however, when we manually checked our `api.promptveil.online` domain, it could not receive any requests and thus required us to set up a new load balancer. After creating a new load balancer and setting the correct annotation for `do-loadbalancer-type` to `REGIONAL`, the A record was updated with the new IP address and the TLS handshake was able to be completed. We were then able to successfully implement the endpoints. They were tested with curl and they worked with the proper HTTPS implementation.
 
 ## Individual Contributions
 

@@ -1,6 +1,4 @@
 ## Session Title: Determining HTTPS Enforcement Method with DO Load Balancer
-
-Context: Asked how to implement HTTPS on a DO Load Balancer
  
 ### Prompt
  
@@ -32,11 +30,9 @@ Add TLS to your Ingress:
 
 1. The useful information from this interaction was Option 1, which showed how TLS could be terminated at the load balancer using our Cloudflare certificates
 2. Option 2 was not applicable as we did not use nginx in our architecture design
-3. The suggestion failed to mention the load balancer type had to be set to REGIONAL, as the load balancer we originally created was a `REGIONAL_NETWORK` type and could terminate TLS, thus it silently ignored our Cloudflare certificates and HTTPS configuration
+3. The suggestion failed to mention the load balancer type had to be set to REGIONAL, as the load balancer we originally created was a `REGIONAL_NETWORK` type and could not terminate TLS, thus it silently ignored our Cloudflare certificates and HTTPS configuration
 
 ## Session Title: Asking for precedent before adopting a design
-
-Context: the AI had proposed a "two-phase" audit log (insert a pending row before calling the LLM, update it afterward, refuse the request if the first write fails). Before accepting it, we asked whether this was real practice.
 
 ### Prompt
 
@@ -77,8 +73,6 @@ Are you happy to lock in Decision 1 with the two-phase, fail-closed audit? If so
 
 
 ## 2. Questioning whether replicas were actually required
-
-Context: the AI had been assuming three proxy replicas and had told us the course requires replication. We asked why we needed three, then whether replicas were required at all.
 
 ### Prompt
 
