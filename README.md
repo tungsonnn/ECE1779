@@ -171,6 +171,10 @@ The table has no column for the prompt, the reply or the placeholder map, so the
 
 Four SQL views (`docs/database/metrics.sql`) turn the log into per-tenant numbers: requests and pending requests, error rate over finished requests, average and p95 latency, and PII caught by entity type. The same table also backs the per-tenant rate limit, so limits hold across both proxy replicas. This meets the monitoring requirement together with the DigitalOcean alerts and the uptime check on `/health/deep` described above.
 
+### Deployment and Orchestration
+
+This meets the containerization, orchestration, deployment and persistent storage requirements. Compose runs our images locally; DOKS runs them in the cloud. The stateless proxy runs 2 replicas behind an HTTPS load balancer, Postgres is a StatefulSet that reattaches its volume, and Presidio is reachable only inside the cluster. Liveness (`/health`) restarts hung pods; readiness (`/health/deep`) removes a pod from the load balancer while a dependency is down.
+
 ### Advanced Feature 3: CI/CD
 
 `.github/workflows/ci.yml` runs four required checks on every pull request:
@@ -364,6 +368,7 @@ We used AI to help configure our HTTPS enforcement to the DO load balancer with 
 - **Hira Irfan (LLM + PII):** wrote the Key Features section of the proposal. Built the PII feature (#10): the code that talks to Presidio, the API-key detector, the numbered placeholders, putting values back, the fail-safe behaviour, 30 unit test cases, and the accuracy script with its results. Tested the whole flow with the real model, found that it sometimes changed the placeholders, and fixed it. Found and fixed the false alarms on words like "City" and "Email". Added the instruction for the model and 18 unit test cases to the LLM client (#12), on top of Ammar's client. Presented the pipeline, state and external LLM slides, and wrote the matching sections of this report.
 - **Tung Son Le (Monitoring + Ops):** designed database schema and four metrics views (#4) and implemented two-phase audit writes (#8, #23) and the `/health` and `/health/deep` split (#9). Built CI from the first workflow (#3) to continuous deployment on DOKS with commit-tagged images and the wiring of secrets into the proxy (#14), then added the PostgreSQL integration tests, manifest validation, linting and the post-deploy smoke check (#19, #21). Added the API-key command line for Kubernetes (#15) and fixed the TLS load balancer type (#16). Set up DigitalOcean alerts and the uptime check, wrote the project plan, and coordinated merges and the report structure (#2, #18).
 - **Daniel Nolfi (Cloudflare DNS + Cloud, Application, and Network Security + Streamlit UI):** wrote the Objectives and Initial Team Reasoning sections of the proposal. Designed and implemented the application, cloud, and network security features. Implemented tenant authorization via API keys, application-level rate limiting, configured HTTPS scheme from our domain to the DO Load Balancer, configured LLM_API key secret in DOKS and created Streamlit UI (#11). Configured Cloudflare DNS for hosting domain and implemented Cloudflare security features (#11). Also developed key creation, deletion, and rotation admin endpoints (POST + GET /admin/tenants/{tenant_id}/keys, DELETE /admin/tenants/{tenant_id}/keys/{key_id}, POST /admin/tenants/{tenant_id}/keys/{key_id}/rotate) and configured admin API key secret in DOKS (#20).
+- **Muhammad Ammar Mustafa (App + Deployment):** wrote the proposal's Motivation (#1). Built the app skeleton the team's work plugged into (#5): FastAPI routes, the ordered pipeline with its 503/502 failure rules, stub services, and the Docker and Compose setup. Wrote the first model client (#6). Deployed to Kubernetes: the proxy with two replicas, health probes and a load balancer (#7), Postgres as a StatefulSet on a DigitalOcean Volume, Presidio and the ConfigMap (#13), and Daniel's UI on its own load balancer, added to continuous deployment (#17). Cleared the container registry that was blocking deploys, presented the orchestration slide and recorded the demo video with the team's input.
 
 ## Lessons Learned and Concluding Remarks
 
@@ -371,10 +376,13 @@ We used AI to help configure our HTTPS enforcement to the DO load balancer with 
 
 **HTTPS enforcement with outbound LLM calls + User Accounts** Currently, outbound traffic to our external LLM uses HTTPS with TLS verification based on the DOKS configuration. However, there is no check for HTTPS in the code that verifies this, so to defend against a misconfiguration it would be good practice to have it implemented. Furthermore, instead of having keys issued using a script or calls to admin endpoints, we could have a way for users to sign up for an account which would then issue a key upon creation or through OAuth.
 
+**Freeze interfaces early, and check the cloud's limits too** Building the pipeline as stubs first let four people work in parallel. A frequent bug was the container registry filling up, causing stopped deployments.
+
 ### Current limitations
 
 - **Single-turn only.** Placeholder map lives for one request, so a follow-up message cannot refer back to `<PERSON_1>`. Supporting conversations would mean storing the map, encrypted and with an expiry.
 - **One database instance on one node.** Data survives pod restarts and rescheduling on the DigitalOcean Volume, but there is no replica or automated backup, and a node failure means downtime until DigitalOcean replaces the node.
 - **Detection is only as good as Presidio and our patterns.** Anything Presidio misses is sent to the model. We know of these gaps: names typed in lowercase or with little context, API keys in formats other than our three, text that is not in English, and indirect clues such as a job title. If the model rewrites a placeholder into a different form, the value is not put back.
 - **No audit retention policy.** Audit rows are kept indefinitely; a scheduled cleanup job would be the next step.
+- **A single Presidio Analyzer.** The proposal planned two; a second needs another node for little gain at our traffic. While it restarts, the proxy returns 503.
 
